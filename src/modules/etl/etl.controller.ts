@@ -89,6 +89,8 @@ export class ETLController {
         await etlService
           .generarReporteETL();
 
+      res.setHeader('Cache-Control', 'private, no-store');
+
 
       return res
         .status(200)

@@ -40,6 +40,7 @@ export interface ChartItem {
 }
 
 export interface ETLReporteData {
+  detalle?: ReturnType<typeof import('../modules/analytics/reportDetails.js').buildReportDetails>;
   generatedAt: string;
   resumen: ETLResumenReporte;
   usuarios: {
