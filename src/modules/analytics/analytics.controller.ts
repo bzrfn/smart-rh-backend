@@ -12,6 +12,7 @@ export async function obtenerResumenVisualController(
     const result = await obtenerResumenVisualService();
 
     // Envía la respuesta al cliente en formato JSON.
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json(result);
   } catch (error) {
     // Pasa cualquier error al middleware siguiente para manejarlo centralmente.

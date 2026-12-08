@@ -1,4 +1,5 @@
 import { pool } from '../../config/db.js';
+import { buildReportDetails } from './reportDetails.js';
 
 // Tipo auxiliar para representar una fila genérica de la base de datos.
 type Row = Record<string, any>;
@@ -164,8 +165,8 @@ function normalizeEstado(value: any) {
   if (estado.includes('pend')) return 'pendiente';
   if (estado.includes('rech')) return 'rechazada';
   if (estado.includes('pag')) return 'pagado';
-  if (estado.includes('activo')) return 'activo';
   if (estado.includes('inactivo')) return 'inactivo';
+  if (estado.includes('activo')) return 'activo';
   if (estado.includes('final')) return 'finalizado';
 
   return estado;
@@ -649,6 +650,7 @@ export async function obtenerResumenVisualRepository() {
   // Devuelve todo el resumen listo para que la capa de servicio o controlador lo envíe a frontend.
   return {
     generatedAt: new Date().toISOString(),
+    detalle: buildReportDetails({ usuarios: empleados, asistencias: asistenciasFiltradas, contratos: contratosFiltrados, nominas: nominasFiltradas, vacaciones: vacacionesFiltradas }),
     kpis: {
       totalEmpleados: empleados.length,
       totalAsistencias,

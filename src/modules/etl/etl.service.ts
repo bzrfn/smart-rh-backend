@@ -1,4 +1,5 @@
 import { pool } from '../../config/db.js';
+import { buildReportDetails } from '../analytics/reportDetails.js';
 import { AppError } from '../../utils/AppError.js';
 
 import {
@@ -1008,6 +1009,7 @@ export class ETLService {
 
     return {
 
+      detalle: buildReportDetails({ usuarios, nominas, vacaciones }),
       generatedAt:
         new Date()
           .toISOString(),
