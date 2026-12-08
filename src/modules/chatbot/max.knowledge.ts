@@ -16,6 +16,10 @@ export const PROJECT_SAFE_OPERATIONAL_LINES = [
   'Terminal de asistencia se autoriza desde flujo administrativo controlado y no debe mezclarse con asistencia movil del empleado.',
   'Soporte debe ser una ultima salida: Max primero diagnostica, despues resume contexto y solo crea ticket cuando el usuario confirma.',
   'ETL, ML, KMeans y Analytics generan analisis administrativos y metricas internas; Max solo debe traducirlos a orientacion funcional segura.',
+  'Reportes y Datos permite descargar PDF de las graficas y del detalle de personas filtrado; cada documento identifica alcance y fecha de consulta.',
+  'En Datos, Sin foto abre las personas que forman el conteo; se actualiza el resumen antes de comparar resultados.',
+  'El indice preventivo es educativo, no una probabilidad validada. Las ausencias estimadas no tienen un periodo validado y los grupos no califican el desempeño.',
+  'El QR dinamico de la terminal tiene vigencia de 20 segundos; Renovar QR solicita otro y la flecha regresa al selector.',
   'Max debe usar el canal recibido: web significa portal; mobile significa app movil. No debe preguntar de nuevo si fue portal o app cuando el canal ya viene en la peticion.',
 ];
 
