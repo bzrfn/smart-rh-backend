@@ -84,5 +84,41 @@ describe('Max: contrato del controlador autenticado', () => {
     expect(status.data.respuesta.pasos.join(' ')).toContain('actualicé el listado');
     expect(obtenerTicketSoporteAutorizado).toHaveBeenCalledWith({ ticket_id: created.data.ticket._id, usuario_id: 42, role: 'admin' });
   });
+  it.each(['false', 'true', 1, {}, []])('rechaza una confirmación que no sea booleana: %p', async flag => {
+    const r = await call({ mensaje: 'Crear ticket', crear_ticket: flag });
+    expect(r.next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 400 }));
+    expect(crearTicketSoporte).not.toHaveBeenCalled();
+  });
+  it.each([null, {}, [], 123])('rechaza mensajes que no sean texto: %p', async mensaje => {
+    const r = await call({ mensaje });
+    expect(r.next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 400 }));
+  });
+  it('rechaza un rol ajeno y un identificador de cuenta inválido', async () => {
+    expect((await call({ mensaje: 'Hola' }, { userId: 42, role: 'terminal_asistencia' })).next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+    expect((await call({ mensaje: 'Hola' }, { userId: -1, role: 'admin' })).next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 401 }));
+  });
+  it('no persiste una credencial explícita ni siquiera al iniciar desde historial cliente', async () => {
+    await call({ mensaje: 'Mi contraseña: S3cr3to123. Necesito ayuda para recuperar acceso.', historial: [{ author: 'user', text: 'Código de acceso: 123456' }] });
+    const serialized = JSON.stringify([...sessions.values()]);
+    expect(serialized).not.toMatch(/S3cr3to123|123456/); expect(serialized).toContain('dato omitido');
+  });
+  it('con Mongo desconectado conserva la orientación sin fingir una operación persistente', async () => {
+    ready(0);
+    const r = await call({ mensaje: '¿Cómo genero un ticket de soporte?' });
+    expect(r.next).not.toHaveBeenCalled(); expect(r.data.ticket).toBeNull();
+    expect(crearTicketSoporte).not.toHaveBeenCalled();
+  });
+  it('no devuelve un error de infraestructura con detalles privados', async () => {
+    (withMaxSession as jest.Mock).mockRejectedValue(new Error('private-database-host:27017 password=private-value'));
+    const r = await call({ mensaje: 'Hola' });
+    expect(r.next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 503 }));
+    expect(r.next.mock.calls[0][0].message).not.toMatch(/private-database|private-value/);
+  });
+  it('un cliente móvil anterior no recibe una respuesta de éxito si el borrador todavía está incompleto', async () => {
+    await call({ mensaje: 'Crear ticket' });
+    const r = await call({ mensaje: 'Crear ticket', crear_ticket: true });
+    expect(r.next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 400 }));
+    expect(r.res.json).not.toHaveBeenCalled(); expect(crearTicketSoporte).not.toHaveBeenCalled();
+  });
 
 });

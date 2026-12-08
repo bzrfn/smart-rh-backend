@@ -1,7 +1,9 @@
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
-import { runMaxTurn, type MaxState } from './max.support-flow.js';
+import { runMaxTurn, isMaxCreateRequest, type MaxState } from './max.support-flow.js';
 import { withMaxSession, maxSessionKey, MaxSessionModel } from './max.session.js';
+import { MAX_KNOWLEDGE_VERSION } from './max.product-knowledge.js';
+import { redactMaxSecrets } from './max.redaction.js';
 import { crearTicketSoporte, obtenerTicketSoporteAutorizado } from '../soporte/soporte.service.js';
 import {
   NextFunction,
@@ -17,9 +19,10 @@ import {
 function requireAuth(req: AuthRequest) {
   const usuarioId = req.auth?.userId;
 
-  if (!usuarioId) {
+  if (!Number.isSafeInteger(usuarioId) || !usuarioId || usuarioId <= 0) {
     throw new AppError('Usuario no autenticado', 401);
   }
+  if (!['admin', 'empleado', 'usuario', 'tecnico'].includes(req.auth?.role || '')) throw new AppError('Tu rol no tiene acceso a Max.', 403);
 
   return {
     usuarioId,
@@ -57,7 +60,7 @@ function normalizeHistory(body: any) {
         item?.author === 'assistant' || item?.role === 'assistant'
           ? 'assistant'
           : 'user',
-      text: String(item?.text || item?.content || '').slice(0, 2000),
+      text: redactMaxSecrets(String(item?.text || item?.content || '').slice(0, 2000)),
     }))
     .filter((item: any) => item.text.trim());
 }
@@ -69,7 +72,12 @@ export async function responderChatbotController(
 ) {
   try {
     const auth = requireAuth(req);
-    const mensaje = String(req.body?.mensaje || '').trim();
+    if (typeof req.body?.mensaje !== 'string') throw new AppError('El mensaje debe ser texto.', 400);
+    for (const key of ['crear_ticket', 'crearTicket', 'escalar', 'crear_soporte']) {
+      if (req.body[key] !== undefined && typeof req.body[key] !== 'boolean') throw new AppError('La confirmación debe ser un valor booleano.', 400);
+    }
+    if (req.body.mensaje.trim().length > 4000) throw new AppError('Escribe un mensaje de 1 a 4000 caracteres.', 400);
+    const mensaje = redactMaxSecrets(req.body.mensaje.trim());
 
     if (!mensaje || mensaje.length > 4000) throw new AppError('Escribe un mensaje de 1 a 4000 caracteres.', 400);
     const canal = normalizeChannel(req.body);
@@ -79,7 +87,8 @@ export async function responderChatbotController(
     const crearTicket = Boolean(req.body?.crear_ticket || req.body?.crearTicket || req.body?.escalar || req.body?.crear_soporte);
     const input = { mensaje, usuarioId: auth.usuarioId, role: auth.role, canal, requestId, crearTicket };
     const publicTicket = (ticket: any) => ({ _id: String(ticket._id), titulo: ticket.titulo, estado: ticket.estado, respuesta_admin: ticket.respuesta_admin || '', updatedAt: ticket.updatedAt });
-    const execute = async (state: MaxState) => runMaxTurn(input, state, {
+    const execute = async (state: MaxState) => {
+      const turn = await runMaxTurn(input, state, {
       respond: async historial => await responderChatbotConDatos({
         role: auth.role, mensaje, historial, canal, usuarioId: auth.usuarioId,
       }),
@@ -90,7 +99,12 @@ export async function responderChatbotController(
         max_request_key: key,
         metadata: { origen: 'max_chatbot', canal, conversacion_id: conversationId },
       })),
-    });
+      });
+      if (crearTicket && (!/^[a-f\d]{24}$/i.test(String(turn.ticket?._id || '')) || !['abierto', 'en_revision', 'resuelto', 'cerrado'].includes(turn.ticket?.estado))) {
+        throw new AppError('No se confirmó un ticket. Completa el incidente, revisa el borrador y confirma su creación antes de continuar.', 400);
+      }
+      return turn;
+    };
     // El historial aportado por el cliente sirve como reporte; nunca como prueba de un ticket.
     const seed: MaxState = { history: normalizeHistory(req.body).filter((m: any) => m.author === 'user') };
     let result;
@@ -100,14 +114,15 @@ export async function responderChatbotController(
         return execute(state);
       }, { usuarioId: auth.usuarioId, role: auth.role, canal });
     } else {
-      if (crearTicket || /ticket|folio|soporte/i.test(mensaje) && !/^(cómo|como|dónde|donde)/i.test(mensaje)) {
+      if (crearTicket || isMaxCreateRequest(mensaje) || /(?:estado|estatus|consulta|seguimiento).{0,50}(?:ticket|folio)|\b[a-f\d]{24}\b/i.test(mensaje) || /^(?:sí|si|confirmo|créalo|crealo)[!. ]*$/i.test(mensaje)) {
         throw new AppError('Soporte no está disponible. No se confirmó ningún ticket nuevo. Intenta nuevamente cuando el servicio esté disponible.', 503);
       }
       result = await execute(seed);
     }
-    res.status(result.created ? 201 : 200).json({ ok: true, respuesta: result.respuesta, ticket: result.ticket });
+    res.setHeader?.('Cache-Control', 'private, no-store');
+    res.status(result.created ? 201 : 200).json({ ok: true, respuesta: result.respuesta, ticket: result.ticket, knowledge_version: MAX_KNOWLEDGE_VERSION });
   } catch (error) {
-    next(error);
+    next(error instanceof AppError ? error : new AppError('No pude confirmar la respuesta de Max. Si estabas creando un ticket, consulta Soporte o reintenta el mismo mensaje antes de crear otro.', 503));
   }
 }
 
@@ -119,6 +134,7 @@ export async function sugerenciasChatbotController(
   try {
     const auth = requireAuth(req);
 
+    res.setHeader?.('Cache-Control', 'private, no-store');
     res.json({
       ok: true,
       sugerencias: obtenerSugerenciasChatbot(auth.role),

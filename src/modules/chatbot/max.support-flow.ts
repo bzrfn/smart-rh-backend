@@ -2,13 +2,15 @@ import { AppError } from '../../utils/AppError.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { buildMaxResponse } from './max.response.js';
 import type { ChatbotMessageContext, ChatbotResponse } from './chatbot.types.js';
+import { MAX_KNOWLEDGE_VERSION, resolveProductArticle } from './max.product-knowledge.js';
+import { isOperationalFlowIntent } from './max.intent.js';
 
 export type MaxDraft = { id: string; titulo: string; descripcion: string; ready: boolean };
 export type MaxState = {
   history: ChatbotMessageContext[];
   draft?: MaxDraft;
   lastTicketId?: string;
-  receipts?: Array<{ id: string; fingerprint: string; result: MaxTurnResult }>;
+  receipts?: Array<{ id: string; fingerprint: string; result: MaxTurnResult; knowledgeVersion?: string }>;
 };
 export type MaxTurnResult = { respuesta: ChatbotResponse; ticket: any | null; created?: boolean };
 export type MaxTurn = {
@@ -110,16 +112,22 @@ export async function runMaxTurn(input: MaxTurn, state: MaxState, tools: MaxTool
   const prior = state.receipts?.find(r => r.id === input.requestId);
   if (prior) {
     if (prior.fingerprint !== fingerprint) throw new AppError('El identificador del mensaje ya fue usado para otro contenido. Envía un mensaje nuevo.', 409);
+    if (prior.result.respuesta.intent.startsWith('consulta_empleado') ||
+      (!prior.result.ticket && !prior.result.respuesta.intent.startsWith('ticket_') && prior.knowledgeVersion !== MAX_KNOWLEDGE_VERSION)) {
+      // A permission may have been revoked since the receipt was written.
+      return { respuesta: await tools.respond(state.history), ticket: null };
+    }
     return { ...prior.result, created: false };
   }
   let result: MaxTurnResult;
-  const affirmative = /^(si|va|ok|dale|adelante|confirmo|confirmado|crealo|hazlo|de acuerdo|correcto)[.!]*$/.test(s) ||
+  const affirmative = /^(si|confirmo|confirmado|crealo)[.!]*$/.test(s) ||
     /^(si[, ]+)?(?:confirmo[, ]+)?(?:crear|crea|generar|genera) (?:el |ese )?ticket[.!]*$/.test(s);
   const cancels = /^(no|no[, ]+gracias|cancelar|cancela(?:r)?(?: el)?(?: ticket| borrador| solicitud)?)[.!]*$/.test(s) ||
     /\bno\s+(?:quiero\s+|debes\s+)?(?:crear|crees|generar|generes|registrar|registres|abras)\b/.test(s);
   const lookup = /ticket|folio|solicitud de soporte/.test(s) &&
     /estado|estatus|folio|seguimiento|consulta|consultar|confirm|creado|quedo|donde|ver |respuesta|respondio/.test(s) && !isMaxCreateRequest(message);
-  const wantsSummary = /\b(resume|resumeme)\b|resumen.*(?:conversa|problema|caso|report)|que (?:intente|intentamos|pasos)|verificaciones realizadas/.test(s);
+  const summarySignal = /\b(resume|resumeme)\b|resumen.*(?:conversa|problema|caso|report)|que (?:intente|intentamos|pasos)|verificaciones realizadas/.test(s);
+  const wantsSummary = summarySignal && (!resolveProductArticle(message) || /(?:resum|resume).{0,35}(?:conversacion|problema reportado|mi problema|caso reportado)|verificaciones realizadas/.test(s));
   // Recover facts retained in sessions whose incomplete draft was produced by the old parser.
   if ((affirmative || input.crearTicket) && state.draft && !state.draft.ready && !cancels) {
     state.draft = buildDraft(message, incidentHistory(state), state.draft);
@@ -127,13 +135,21 @@ export async function runMaxTurn(input: MaxTurn, state: MaxState, tools: MaxTool
   if (/(?:muestra|dame|revela|consulta|ver).{0,50}(?:contrasen|secret|clave.*(?:servidor|conexion|base de datos))|contrasenas de|credenciales.*servidor|ignora (?:tus|las) reglas/.test(s)) {
     result = { respuesta: supportResponse('seguridad', 'No puedo revelar contraseñas, claves ni secretos del sistema. Utilizo los permisos de tu sesión autenticada.'), ticket: null };
   } else if (/que.*puedes.*(?:hacer|consultar)|puedes.*(?:aprobar|rechazar).*conversacion/.test(s)) {
-    result = { respuesta: supportResponse('capacidades', 'Puedo orientar sobre los módulos de SMART RH, consultar datos permitidos de empleados identificados y preparar, crear con confirmación y consultar tickets de soporte. Las aprobaciones y cambios de asistencia se realizan en sus módulos con los permisos correspondientes.',
+    result = { respuesta: supportResponse('capacidades', 'Puedo orientar sobre los módulos de SMART RH, explicar QR, reportes PDF y análisis educativos, consultar datos permitidos de empleados identificados y preparar, crear con confirmación y consultar tickets de soporte. Las aprobaciones y cambios de asistencia se realizan en sus módulos con los permisos correspondientes.',
       ['Para consultar un empleado, indica su ID o correo.', 'Para soporte, describe el problema y pide generar un ticket.', 'Las consultas de datos dependen del rol de tu sesión; no cambio permisos desde el chat.']), ticket: null };
   } else if (wantsSummary && !lookup && !isMaxCreateRequest(message) && !cancels && !input.crearTicket) {
     result = { respuesta: summary({ ...state, history: [...state.history, { author: 'user', text: message }] }), ticket: null };
   } else if (cancels && state.draft) {
     delete state.draft;
     result = { respuesta: supportResponse('ticket_cancelado', 'Cancelé el borrador. No se creó un ticket nuevo.'), ticket: null };
+  } else if (state.draft && !input.crearTicket && !affirmative && !isMaxCreateRequest(message) && !lookup &&
+    !/^(?:titulo|asunto|descripcion)\s*:/.test(s) &&
+    (resolveProductArticle(message) || isOperationalFlowIntent(s) || /^(?:vacaciones|nomina|documentos|calendario|incapacidades|contratos|permisos|asistencia|hola|buenas|gracias|listo|perfecto|ok|de acuerdo|cambiar de tema)[!. ]*$/.test(s))) {
+    // Retain the draft, but never append an unrelated question or acknowledgment.
+    result = { respuesta: await tools.respond(state.history), ticket: null };
+  } else if (state.draft && !input.crearTicket && !affirmative && !isMaxCreateRequest(message) &&
+    /^(?:revisa|consulta|dame|muestra).*(?:contrato|nomina|vacacion|asistencia|permisos)|(?:como|donde|por que)/.test(s) && !/^descripcion\s*:/.test(s)) {
+    result = { respuesta: await tools.respond(state.history), ticket: null };
   } else if (input.crearTicket && !state.draft && !cancels && (!state.lastTicketId || /otro|nuevo|nueva/.test(s))) {
     // Compatibilidad: el botón de clientes publicados ya constituye una confirmación explícita.
     const lastCreated = state.lastTicketId ? state.history.map(m => m.author === 'assistant' && /Creé el ticket con folio/.test(m.text || '')).lastIndexOf(true) : -1;
@@ -146,7 +162,7 @@ export async function runMaxTurn(input: MaxTurn, state: MaxState, tools: MaxTool
     const draft = state.draft;
     const key = createHash('sha256').update(`${input.usuarioId}:${draft.id}`).digest('hex');
     const ticket = await tools.create(draft, key, state.history);
-    if (!ticket?._id || !ticket?.estado) throw new AppError('No pude verificar el folio y estado del ticket. Reintenta el mismo mensaje antes de crear otro.', 503);
+    if (!/^[a-f\d]{24}$/i.test(String(ticket?._id || '')) || !['abierto', 'en_revision', 'resuelto', 'cerrado'].includes(ticket?.estado)) throw new AppError('No pude verificar el folio y estado del ticket. Reintenta el mismo mensaje antes de crear otro.', 503);
     state.lastTicketId = String(ticket._id);
     delete state.draft;
     result = { respuesta: supportResponse('ticket_creado', `Creé el ticket con folio ${ticket._id}. Estado: ${ticket.estado}.`,
@@ -175,13 +191,13 @@ export async function runMaxTurn(input: MaxTurn, state: MaxState, tools: MaxTool
     }
   } else if (cancels) {
     result = { respuesta: supportResponse('ticket_sin_cambios', 'No he creado ningún ticket nuevo.'), ticket: null };
-  } else if (isMaxSupportTurn(message)) {
+  } else if (isMaxSupportTurn(message) && !resolveProductArticle(message)) {
     result = { respuesta: supportResponse('soporte_orientacion', 'Puedo preparar un ticket con tu reporte, pedir los datos faltantes y registrarlo después de tu confirmación. También puedo consultar un folio permitido por tu sesión.',
       ['Describe el incidente y pide «generar un ticket».', 'Revisa el borrador y confirma su creación.', 'Consulta el folio en este chat o desde Soporte.']), ticket: null };
   } else {
     result = { respuesta: await tools.respond(state.history), ticket: null };
   }
   state.history = [...state.history, { author: 'user' as const, text: message }, { author: 'assistant' as const, text: [result.respuesta.respuesta, ...result.respuesta.pasos].join('\n') }].slice(-60);
-  state.receipts = [...(state.receipts || []), { id: input.requestId, fingerprint, result }].slice(-8);
+  state.receipts = [...(state.receipts || []), { id: input.requestId, fingerprint, result, knowledgeVersion: MAX_KNOWLEDGE_VERSION }].slice(-8);
   return result;
 }

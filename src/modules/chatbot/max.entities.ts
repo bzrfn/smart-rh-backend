@@ -84,7 +84,10 @@ export function extractEmployeeLookup(rawMessage: string): EmployeeLookup | null
   if (email) return { correo: email };
 
   const idMatch = normalized.match(/(?:empleado|usuario|colaborador|trabajador|id)\s*#?\s*(\d+)/i);
-  if (idMatch) return { id: Number(idMatch[1]) };
+  if (idMatch) {
+    const id = Number(idMatch[1]);
+    return Number.isSafeInteger(id) && id > 0 ? { id } : null;
+  }
 
   const dataOwnerName = normalized.match(
     /(?:contrato|contratos|nomina|vacaciones|asistencia|incapacidad|incapacidades|permisos|expediente|perfil)\s+(?:de|del|para)\s+([a-zñ.'-]+(?:\s+[a-zñ.'-]+){1,3})/i

@@ -68,4 +68,11 @@ describe('Max: persistencia, permisos y reintentos', () => {
     expect((update as jest.Mock).mock.calls.at(-1)?.[1]).toEqual({ $unset: { lockToken: '', lockUntil: '' } });
     expect((update as jest.Mock).mock.calls.some(c => (c[1] as any).$set?.state)).toBe(false);
   });
+  it('no realiza una segunda escritura para desbloquear una conversación ya guardada', async () => {
+    jest.spyOn(MaxSessionModel, 'init').mockResolvedValue(MaxSessionModel as any);
+    const update = jest.spyOn(MaxSessionModel, 'updateOne').mockResolvedValue({ modifiedCount: 1 } as any);
+    jest.spyOn(MaxSessionModel, 'findOneAndUpdate').mockReturnValue({ lean: async () => ({ state: { history: [] }, expiresAt: new Date(Date.now() + 10000) }) } as any);
+    await withMaxSession('test', async () => ({ respuesta: {} as any, ticket: null }));
+    expect(update).toHaveBeenCalledTimes(2);
+  });
 });

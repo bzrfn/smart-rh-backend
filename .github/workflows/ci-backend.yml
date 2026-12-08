@@ -44,6 +44,10 @@ jobs:
       - name: Pruebas unitarias, de integración y de sistema
         run: npm test -- --json --outputFile=jest-results.json
       - run: npm run build
+      - name: Probar conversación, tickets y reintentos de Max en MongoDB temporal
+        env:
+          CI_MONGO_PORT: ${{ job.services.mongo.ports['27017'] }}
+        run: python3 ops/max/ci.py
       - name: Probar el servidor compilado con ambas bases temporales
         env:
           CI_SQL_PORT: ${{ job.services.sql.ports['3306'] }}
@@ -57,6 +61,7 @@ jobs:
           path: |
             jest-results.json
             readiness-ci.json
+            max-ci.json
           if-no-files-found: warn
           retention-days: 14
       - name: Preparar el backend validado para entrega

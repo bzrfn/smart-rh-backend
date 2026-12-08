@@ -27,6 +27,7 @@ import { canQueryEmployeeData } from './max.policy.js';
 import { buildMaxResponse } from './max.response.js';
 import { filterSafeKnowledgeLines } from './max.security.js';
 import { buildMaxTicketDescription } from './max.ticket-tools.js';
+import { answerProductQuestion } from './max.product-knowledge.js';
 import { crearTicketSoporte } from '../soporte/soporte.service.js';
 import { AppError } from '../../utils/AppError.js';
 import { pool } from '../../config/db.js';
@@ -596,8 +597,11 @@ function getSuggestions(role: ChatbotRole) {
     : DEFAULT_SUGGESTIONS;
 }
 
+const knowledgeSearchCache = new Map<string, string>();
 function buildSearchText(entry: ChatbotKnowledgeEntry) {
-  return [
+  const existing = knowledgeSearchCache.get(entry.id);
+  if (existing) return existing;
+  const result = [
     entry.categoria,
     entry.titulo,
     entry.respuesta,
@@ -606,6 +610,8 @@ function buildSearchText(entry: ChatbotKnowledgeEntry) {
   ]
     .map(normalizeText)
     .join(' ');
+  knowledgeSearchCache.set(entry.id, result);
+  return result;
 }
 
 function scoreEntry(entry: ChatbotKnowledgeEntry, message: string) {
@@ -650,7 +656,7 @@ function buildConversationResponse(
   message: string,
   channel: ChatbotChannel
 ): ChatbotResponse | null {
-  if (hasAny(message, THANKS_WORDS)) {
+  if (/^(?:muchas\s+)?(?:gracias|te agradezco|perfecto|listo)(?:\s+max)?[!.\s]*$/.test(message)) {
     return {
       asistente: ASSISTANT_NAME,
       categoria: 'Conversacion',
@@ -675,11 +681,11 @@ function buildConversationResponse(
       ],
       sugerencias: getSuggestions(role),
       requiere_escalamiento: false,
-      puede_crear_ticket: true,
+      puede_crear_ticket: false,
     };
   }
 
-  if (hasAny(message, LEARNING_WORDS)) {
+  if (/(?:aprend|aprendizaje|memoria|contexto).{0,45}(?:conversa|max|automatic)|(?:max|puedes).{0,25}(?:aprend|recordar)/.test(message)) {
     return {
       asistente: ASSISTANT_NAME,
       categoria: 'Conversacion',
@@ -687,7 +693,7 @@ function buildConversationResponse(
       intent: 'aprendizaje_contextual',
       confianza: 'alta',
       respuesta:
-        'Si. Max usa el contexto reciente de la conversacion para no tratar cada mensaje como si fuera el primero. Cuando me cuentas que intentabas hacer, que pantalla viste y que esperabas que pasara, puedo ordenar el problema, descartar causas probables y darte el siguiente paso mas util antes de pensar en un ticket.',
+        'Max usa el contexto reciente de la conversacion y conocimiento funcional versionado para orientar el siguiente paso. No me entreno automaticamente con mensajes ni aprendo navegando por internet. Puedo consultar datos autorizados cuando el servicio está disponible; no cambio permisos ni apruebo solicitudes desde el chat.',
       pasos: [],
       preguntas_seguimiento: [
         'Que intentabas hacer exactamente?',
@@ -1354,7 +1360,7 @@ async function findEmployeeCandidates(
     actorUserId
   );
   const [rows] = await pool.query(
-    `SELECT
+    { timeout: 8000, sql: `SELECT
        u.id,
        u.nombre,
        u.apellido,
@@ -1371,66 +1377,63 @@ async function findEmployeeCandidates(
      JOIN roles r ON r.id = u.rol_id
      WHERE ${where}
      ORDER BY u.id DESC
-     LIMIT 5`,
+     LIMIT 5` },
     params
   );
 
   return rows as any[];
 }
 
-async function getEmployeeOperationalData(userId: number) {
+async function getEmployeeOperationalData(userId: number, role: ChatbotRole, focus: EmployeeDataFocus) {
   const [permisos] = await pool.query(
-    `SELECT modulo, habilitado
+    { timeout: 8000, sql: `SELECT modulo, habilitado
      FROM usuario_modulos
      WHERE usuario_id = ?
-     ORDER BY modulo ASC`,
+     ORDER BY modulo ASC` },
     [userId]
   );
 
-  const [contratos] = await pool.query(
+  const permissions = permisos as Array<{ modulo: string; habilitado: number }>;
+  const allowed = (module: string) => role === 'admin' || (role === 'empleado' && permissions.some(item => item.modulo === module && Number(item.habilitado) === 1));
+  const wanted = (module: string) => (focus === 'general' || focus === module || (focus === 'contrato' && module === 'contratos')) && allowed(module);
+  const read = async (enabled: boolean, sql: string) => enabled ? (await pool.query({ sql, timeout: 8000 }, [userId]))[0] as any[] : [];
+  const [contratos, nominas, vacaciones, asistencias, incapacidades] = await Promise.all([
+  read(wanted('contratos'),
     `SELECT id, tipo_contrato, salario_base, fecha_inicio, fecha_fin, estado, contrato_pdf_url
      FROM contratos
      WHERE usuario_id = ?
      ORDER BY (estado = 'activo') DESC, id DESC
      LIMIT 2`,
-    [userId]
-  );
-
-  const [nominas] = await pool.query(
+  ),
+  read(wanted('nomina'),
     `SELECT id, salario_base, deducciones, bonos, total, estado, periodo_inicio, periodo_fin
      FROM nominas
      WHERE usuario_id = ?
      ORDER BY periodo_fin DESC, id DESC
      LIMIT 3`,
-    [userId]
-  );
-
-  const [vacaciones] = await pool.query(
+  ),
+  read(wanted('vacaciones'),
     `SELECT id, dias_disponibles, dias_solicitados, fecha_inicio, fecha_fin, estado
      FROM vacaciones
      WHERE usuario_id = ?
      ORDER BY id DESC
      LIMIT 3`,
-    [userId]
-  );
-
-  const [asistencias] = await pool.query(
+  ),
+  read(wanted('asistencia'),
     `SELECT id, fecha, hora_entrada, hora_salida, estado, duracion_registrada_segundos
      FROM asistencias
      WHERE usuario_id = ?
      ORDER BY fecha DESC, id DESC
      LIMIT 5`,
-    [userId]
-  );
-
-  const [incapacidades] = await pool.query(
-    `SELECT id, fecha_inicio, fecha_fin, dias_calculados, motivo, estado, observaciones_admin, created_at
+  ),
+  read(focus === 'general' || focus === 'incapacidades',
+    `SELECT id, fecha_inicio, fecha_fin, dias_calculados, estado, created_at
      FROM incapacidades
      WHERE usuario_id = ?
      ORDER BY created_at DESC, id DESC
      LIMIT 3`,
-    [userId]
-  );
+  ),
+  ]);
 
   return {
     permisos: permisos as any[],
@@ -1439,6 +1442,7 @@ async function getEmployeeOperationalData(userId: number) {
     vacaciones: vacaciones as any[],
     asistencias: asistencias as any[],
     incapacidades: incapacidades as any[],
+    blocked: ['contratos', 'nomina', 'vacaciones', 'asistencia'].filter(module => !allowed(module)),
   };
 }
 
@@ -1502,6 +1506,7 @@ function buildEmployeeResponse(
     vacaciones: any[];
     asistencias: any[];
     incapacidades: any[];
+    blocked?: string[];
   },
   messageWithContext: string
 ): ChatbotResponse {
@@ -1531,6 +1536,12 @@ function buildEmployeeResponse(
         ]
       : [];
   const baseEmployeeLine = `Empleado: ${nombreCompleto} · ID ${user.id} · correo ${safeText(user.correo)}.`;
+  const module = focus === 'contrato' ? 'contratos' : focus;
+  if (data.blocked?.includes(module)) return buildMaxResponse({
+    categoria: 'Permisos', titulo: 'Módulo no habilitado', intent: 'consulta_modulo_restringido', confianza: 'alta',
+    respuesta: `Tu sesión no tiene acceso al módulo ${module}. No consulté sus registros ni puedo habilitarlo desde el chat.`,
+    pasos: ['Pide al administrador que revise los módulos habilitados de tu cuenta.'], sugerencias: ['Mis permisos', 'Qué puedes hacer'],
+  });
 
   if (focus === 'contrato') {
     return {
@@ -1567,7 +1578,7 @@ function buildEmployeeResponse(
   if (focus === 'incapacidades') {
     const incapacidadLines = data.incapacidades.length
       ? data.incapacidades.map((item) =>
-          `#${item.id}: ${safeText(item.estado)} · ${formatDate(item.fecha_inicio)} a ${formatDate(item.fecha_fin)} · ${item.dias_calculados} dia(s) · motivo ${safeText(item.motivo)}.`
+          `#${item.id}: ${safeText(item.estado)} · ${formatDate(item.fecha_inicio)} a ${formatDate(item.fecha_fin)} · ${item.dias_calculados} dia(s).`
         )
       : ['No hay incapacidades recientes registradas para este empleado.'];
 
@@ -1757,7 +1768,13 @@ function buildEmployeeResponse(
       channel === 'mobile'
         ? `Encontre el expediente de ${nombreCompleto}. Te doy el resumen permitido para tu sesion desde la app movil.`
         : `Encontre el expediente de ${nombreCompleto}. Te doy el resumen permitido para tu sesion desde el portal web.`,
-    pasos,
+    pasos: pasos.filter(line => {
+      const block = data.blocked || [];
+      return !(block.includes('contratos') && /^Contrato:/.test(line)) &&
+        !(block.includes('nomina') && /^(?:Ultima nomina|Nomina):/.test(line)) &&
+        !(block.includes('vacaciones') && /^Vacaciones/.test(line)) &&
+        !(block.includes('asistencia') && /^Asistencia/.test(line));
+    }).concat(data.blocked?.length ? [`Módulos no habilitados: ${data.blocked.join(', ')}. No se consultaron sus registros.`] : []),
     preguntas_seguimiento: [
       'Quieres revisar solo contrato, nomina, vacaciones, asistencia o incapacidades?',
       role === 'admin'
@@ -1782,9 +1799,13 @@ async function buildEmployeeDataResponse(
   channel: ChatbotChannel,
   messageWithContext: string
 ): Promise<ChatbotResponse | null> {
-  const lookup = extractEmployeeLookup(messageWithContext);
+  let lookup = extractEmployeeLookup(messageWithContext);
+  const selfRequest = /\b(mi|mis|me quedan?|tengo|propio)\b/.test(messageWithContext) &&
+    /saldo|disponible|cuantos|consulta|muestra|dame|resumen|datos|permisos|historial|ultim|recibo/.test(messageWithContext) &&
+    !/\b(como|donde|registrar|escanear|solicitar|crear)\b/.test(messageWithContext);
+  if (selfRequest && !lookup && Number(data.usuarioId) > 0) lookup = { id: Number(data.usuarioId) };
 
-  if (!isEmployeeDataIntent(messageWithContext)) {
+  if (!isEmployeeDataIntent(messageWithContext) && !selfRequest) {
     if (!shouldAskEmployeeIdentifier(messageWithContext)) {
       return null;
     }
@@ -1827,6 +1848,10 @@ async function buildEmployeeDataResponse(
     return null;
   }
 
+  const restricted = () => buildMaxResponse({ categoria: 'Permisos', titulo: 'Consulta de datos propios', intent: 'consulta_tercero_restringida', confianza: 'alta',
+    respuesta: 'Solo puedo consultar tus propios datos con los permisos de tu sesión. No puedo confirmar información de otra persona.', pasos: ['Para tus datos, escribe «consulta mis permisos», «mi saldo de vacaciones» o «mi última nómina».'] });
+  if (role !== 'admin' && lookup.id && lookup.id !== actorUserId) return restricted();
+
   const candidates = await findEmployeeCandidates(lookup, role, actorUserId);
 
   if (candidates.length === 0) {
@@ -1858,7 +1883,9 @@ async function buildEmployeeDataResponse(
   }
 
   const [user] = candidates;
-  const operationalData = await getEmployeeOperationalData(Number(user.id));
+  if (role !== 'admin' && ((lookup.correo && compactText(lookup.correo) !== compactText(user.correo)) ||
+    (lookup.nombre && !compactText(`${user.nombre} ${user.apellido}`).includes(compactText(lookup.nombre))))) return restricted();
+  const operationalData = await getEmployeeOperationalData(Number(user.id), role, detectEmployeeDataFocus(messageWithContext));
 
   return buildEmployeeResponse(
     role,
@@ -1911,6 +1938,11 @@ export function responderChatbot(data: {
       data.historial,
       confirmsTicket
     );
+  }
+
+  if (!isEmployeeDataIntent(messageWithContext)) {
+    const currentKnowledge = answerProductQuestion({ mensaje: rawMessage, role, canal: channel, historial: data.historial });
+    if (currentKnowledge) return currentKnowledge;
   }
 
   const conversational = buildConversationResponse(role, mensaje, channel);
@@ -2008,7 +2040,12 @@ export async function responderChatbotConDatos(
     throw new AppError('El mensaje es obligatorio', 400);
   }
 
-  if (isProjectKnowledgeIntent(rawMessage)) {
+  if (!isEmployeeDataIntent(messageWithContext)) {
+    const currentKnowledge = answerProductQuestion({ mensaje: rawMessage, role, canal: channel, historial: data.historial });
+    if (currentKnowledge) return currentKnowledge;
+  }
+
+  if (isProjectKnowledgeIntent(compactText(rawMessage))) {
     return buildProjectKnowledgeResponse(role, channel, rawMessage);
   }
 
@@ -2021,12 +2058,12 @@ export async function responderChatbotConDatos(
     return responderChatbot(data);
   }
 
-  const employeeDataResponse = await buildEmployeeDataResponse(
-    data,
-    role,
-    channel,
-    messageWithContext
-  );
+  let employeeDataResponse;
+  try {
+    employeeDataResponse = await buildEmployeeDataResponse(data, role, channel, messageWithContext);
+  } catch {
+    throw new AppError('No pude confirmar la consulta de datos en este momento. No he cambiado ningún registro. Intenta de nuevo más tarde o abre el módulo correspondiente.', 503);
+  }
 
   if (employeeDataResponse) {
     return employeeDataResponse;
