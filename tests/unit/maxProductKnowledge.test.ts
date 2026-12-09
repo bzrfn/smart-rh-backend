@@ -4,7 +4,7 @@ import { responderChatbot, responderChatbotConDatos } from '../../src/modules/ch
 import { MAX_PRODUCT_KNOWLEDGE, MAX_KNOWLEDGE_VERSION } from '../../src/modules/chatbot/max.product-knowledge.js';
 
 const cases = [
-  ['Faltan 7 empleados sin foto, ¿quiénes son?', 'Reportes y Datos', /Sin foto|detalle nominal/],
+  ['Faltan 7 empleados sin foto, ¿quiénes son?', 'Reportes y Datos', /Encontré 1 persona sin foto/],
   ['Quiero descargar la gráfica en PDF', 'Reportes y Datos', /Descargar PDF/],
   ['Qué significa mayor probabilidad de ausencias estimadas', 'Análisis preventivo', /no es una probabilidad|no significa/i],
   ['Explícame el modelo supervisado y su precisión', 'Análisis preventivo', /educativ|ilustrativ/i],
@@ -30,12 +30,15 @@ describe('Max: conocimiento funcional actualizado', () => {
     for (const variant of ['original', 'uppercase', 'polite'] as const) {
       it.each(cases)(`${channel}/${variant}: %s`, async (prompt, category, expected) => {
         const mensaje = variant === 'uppercase' ? prompt.toUpperCase() : variant === 'polite' ? `Hola Max, por favor ayúdame. ${prompt}` : prompt;
+        const livePhoto = prompt === cases[0][0];
+        if (livePhoto) (pool.query as jest.Mock).mockResolvedValueOnce([[{ id: 7, nombre: 'Ana', apellido: 'Ejemplo', activo: 1, correo: 'ana@example.invalid', rol: 'Empleado' }]]);
         const response = await responderChatbotConDatos({ role: 'admin', usuarioId: 1, canal: channel, mensaje });
         const adminScan = channel === 'mobile' && prompt.includes('No abre la cámara');
         expect(response.categoria).toBe(adminScan ? 'Asistencia administrativa' : category);
         expect([response.respuesta, ...response.pasos].join(' ')).toMatch(adminScan ? /pendientes/i : expected);
         expect(response.puede_crear_ticket).toBe(false);
-        expect(pool.query).not.toHaveBeenCalled();
+        if (livePhoto) expect(pool.query).toHaveBeenCalledTimes(1);
+        else expect(pool.query).not.toHaveBeenCalled();
       });
     }
   }
@@ -61,7 +64,7 @@ describe('Max: conocimiento funcional actualizado', () => {
     expect(r.categoria).toBe('Reportes y Datos'); expect(r.puede_crear_ticket).toBe(false);
   });
   it('versiona el conocimiento y no incluye datos personales en los artículos', () => {
-    expect(MAX_KNOWLEDGE_VERSION).toBe('2026-12-08.1');
+    expect(MAX_KNOWLEDGE_VERSION).toBe('2026-12-08.2');
     expect(MAX_PRODUCT_KNOWLEDGE.length).toBeGreaterThanOrEqual(16);
     expect(JSON.stringify(MAX_PRODUCT_KNOWLEDGE)).not.toMatch(/@example|brandonbernal|i-017|682530816594/);
   });

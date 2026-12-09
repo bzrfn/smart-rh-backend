@@ -48,6 +48,10 @@ jobs:
         env:
           CI_MONGO_PORT: ${{ job.services.mongo.ports['27017'] }}
         run: python3 ops/max/ci.py
+      - name: Probar consultas y filtros de Max con SQL temporal
+        env:
+          CI_SQL_PORT: ${{ job.services.sql.ports['3306'] }}
+        run: python3 ops/max/report_ci.py
       - name: Probar el servidor compilado con ambas bases temporales
         env:
           CI_SQL_PORT: ${{ job.services.sql.ports['3306'] }}
@@ -62,6 +66,7 @@ jobs:
             jest-results.json
             readiness-ci.json
             max-ci.json
+            max-report-ci.json
           if-no-files-found: warn
           retention-days: 14
       - name: Preparar el backend validado para entrega

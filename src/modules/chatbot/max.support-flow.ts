@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { buildMaxResponse } from './max.response.js';
 import type { ChatbotMessageContext, ChatbotResponse } from './chatbot.types.js';
 import { MAX_KNOWLEDGE_VERSION, resolveProductArticle } from './max.product-knowledge.js';
+import { resolveMissingPhotoQuery } from './max.photo-query.js';
 import { isOperationalFlowIntent } from './max.intent.js';
 
 export type MaxDraft = { id: string; titulo: string; descripcion: string; ready: boolean };
@@ -26,6 +27,7 @@ export const normalizeMaxText = (s: string) => s.normalize('NFD').replace(/[\u03
 const supportAction = [{ label: 'Abrir soporte', target: 'Soporte', scope: 'both' as const }];
 export function isMaxCreateRequest(text: string) {
   const s = normalizeMaxText(text);
+  if (resolveMissingPhotoQuery(text) && !/\b(ticket|incidencia|soporte)\b/.test(s)) return false;
   return !/\b(no|nunca)\s+(?:quiero\s+|debes\s+)?(?:crear|crees|generar|generes|registrar|registres|abras|abrir)/.test(s) &&
     /\b(crea|crear|creame|crees|genera|generar|generame|generes|levanta|levantar|levantes|abre|abrir|abras|registra|registrar|registres)\b.{0,100}\b(ticket|reporte|incidencia|solicitud de soporte)\b/.test(s) &&
     !/\b(como|donde|puedes|podrias)\b.{0,35}\b(crear|generar|abrir|registrar)/.test(s);
@@ -112,7 +114,7 @@ export async function runMaxTurn(input: MaxTurn, state: MaxState, tools: MaxTool
   const prior = state.receipts?.find(r => r.id === input.requestId);
   if (prior) {
     if (prior.fingerprint !== fingerprint) throw new AppError('El identificador del mensaje ya fue usado para otro contenido. Envía un mensaje nuevo.', 409);
-    if (prior.result.respuesta.intent.startsWith('consulta_empleado') ||
+    if (prior.result.respuesta.intent.startsWith('consulta_empleado') || prior.result.respuesta.intent === 'consulta_personas_sin_foto' ||
       (!prior.result.ticket && !prior.result.respuesta.intent.startsWith('ticket_') && prior.knowledgeVersion !== MAX_KNOWLEDGE_VERSION)) {
       // A permission may have been revoked since the receipt was written.
       return { respuesta: await tools.respond(state.history), ticket: null };
@@ -127,7 +129,7 @@ export async function runMaxTurn(input: MaxTurn, state: MaxState, tools: MaxTool
   const lookup = /ticket|folio|solicitud de soporte/.test(s) &&
     /estado|estatus|folio|seguimiento|consulta|consultar|confirm|creado|quedo|donde|ver |respuesta|respondio/.test(s) && !isMaxCreateRequest(message);
   const summarySignal = /\b(resume|resumeme)\b|resumen.*(?:conversa|problema|caso|report)|que (?:intente|intentamos|pasos)|verificaciones realizadas/.test(s);
-  const wantsSummary = summarySignal && (!resolveProductArticle(message) || /(?:resum|resume).{0,35}(?:conversacion|problema reportado|mi problema|caso reportado)|verificaciones realizadas/.test(s));
+  const wantsSummary = summarySignal && !resolveMissingPhotoQuery(message, state.history) && (!resolveProductArticle(message) || /(?:resum|resume).{0,35}(?:conversacion|problema reportado|mi problema|caso reportado)|verificaciones realizadas/.test(s));
   // Recover facts retained in sessions whose incomplete draft was produced by the old parser.
   if ((affirmative || input.crearTicket) && state.draft && !state.draft.ready && !cancels) {
     state.draft = buildDraft(message, incidentHistory(state), state.draft);
@@ -144,7 +146,7 @@ export async function runMaxTurn(input: MaxTurn, state: MaxState, tools: MaxTool
     result = { respuesta: supportResponse('ticket_cancelado', 'Cancelé el borrador. No se creó un ticket nuevo.'), ticket: null };
   } else if (state.draft && !input.crearTicket && !affirmative && !isMaxCreateRequest(message) && !lookup &&
     !/^(?:titulo|asunto|descripcion)\s*:/.test(s) &&
-    (resolveProductArticle(message) || isOperationalFlowIntent(s) || /^(?:vacaciones|nomina|documentos|calendario|incapacidades|contratos|permisos|asistencia|hola|buenas|gracias|listo|perfecto|ok|de acuerdo|cambiar de tema)[!. ]*$/.test(s))) {
+    (resolveProductArticle(message) || resolveMissingPhotoQuery(message, state.history) || isOperationalFlowIntent(s) || /^(?:vacaciones|nomina|documentos|calendario|incapacidades|contratos|permisos|asistencia|hola|buenas|gracias|listo|perfecto|ok|de acuerdo|cambiar de tema)[!. ]*$/.test(s))) {
     // Retain the draft, but never append an unrelated question or acknowledgment.
     result = { respuesta: await tools.respond(state.history), ticket: null };
   } else if (state.draft && !input.crearTicket && !affirmative && !isMaxCreateRequest(message) &&

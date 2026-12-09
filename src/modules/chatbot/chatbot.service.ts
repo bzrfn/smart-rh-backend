@@ -27,6 +27,7 @@ import { canQueryEmployeeData } from './max.policy.js';
 import { buildMaxResponse } from './max.response.js';
 import { filterSafeKnowledgeLines } from './max.security.js';
 import { buildMaxTicketDescription } from './max.ticket-tools.js';
+import { answerMissingPhotoQuery } from './max.photo-report.js';
 import { answerProductQuestion } from './max.product-knowledge.js';
 import { crearTicketSoporte } from '../soporte/soporte.service.js';
 import { AppError } from '../../utils/AppError.js';
@@ -2039,6 +2040,9 @@ export async function responderChatbotConDatos(
   if (!rawMessage) {
     throw new AppError('El mensaje es obligatorio', 400);
   }
+
+  const photoReport = await answerMissingPhotoQuery({ ...data, mensaje: rawMessage, role, canal: channel });
+  if (photoReport) return photoReport;
 
   if (!isEmployeeDataIntent(messageWithContext)) {
     const currentKnowledge = answerProductQuestion({ mensaje: rawMessage, role, canal: channel, historial: data.historial });
