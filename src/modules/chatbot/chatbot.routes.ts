@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import { requireRole } from '../../middlewares/requireRole.js';
 import { authJwt } from '../../middlewares/authJwt.js';
 import {
   responderChatbotController,
+  descargarPersonasSinFotoController,
   eliminarConversacionMaxController,
   sugerenciasChatbotController,
 } from './chatbot.controller.js';
@@ -22,3 +24,5 @@ chatbotRoutes.post(
 
 chatbotRoutes.delete('/conversaciones/:id', authJwt, eliminarConversacionMaxController);
 chatbotRoutes.delete('/conversaciones', authJwt, eliminarConversacionMaxController);
+
+chatbotRoutes.get('/reportes/personas-sin-foto.pdf', authJwt, requireRole('admin'), descargarPersonasSinFotoController);

@@ -17,10 +17,10 @@ const importModule = relative => import(pathToFileURL(path.join(root, 'dist', re
 let mongoose, canaryConnected = false, phase = 'import', resultCode = 0;
 try {
   const knowledge = await importModule('modules/chatbot/max.product-knowledge.js');
-  assert.equal(knowledge.MAX_KNOWLEDGE_VERSION, '2026-12-08.1');
+  assert.equal(knowledge.MAX_KNOWLEDGE_VERSION, '2026-12-08.2');
   const { responderChatbotConDatos } = await importModule('modules/chatbot/chatbot.service.js');
   const checks = [
-    ['Sin foto: quiero saber quiénes son', /detalle nominal|Sin foto/],
+    ['Cómo cambiar mi foto de perfil', /expediente/],
     ['Descargar gráfica PDF', /Descargar PDF/],
     ['Qué significa la probabilidad del modelo supervisado', /no es una probabilidad|no significa/i],
     ['Cómo funciona K-means', /similitud/],

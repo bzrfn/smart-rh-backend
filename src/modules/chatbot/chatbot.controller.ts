@@ -2,6 +2,8 @@ import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { runMaxTurn, isMaxCreateRequest, type MaxState } from './max.support-flow.js';
 import { withMaxSession, maxSessionKey, MaxSessionModel } from './max.session.js';
+import { getMissingPhotoReport, validatePhotoFilter } from './max.photo-report.js';
+import { buildMissingPhotoPdf } from './max.photo-pdf.js';
 import { MAX_KNOWLEDGE_VERSION } from './max.product-knowledge.js';
 import { redactMaxSecrets } from './max.redaction.js';
 import { crearTicketSoporte, obtenerTicketSoporteAutorizado } from '../soporte/soporte.service.js';
@@ -159,4 +161,19 @@ export async function eliminarConversacionMaxController(req: AuthRequest, res: R
     if (await MaxSessionModel.exists({ ...filter, lockUntil: { $gt: new Date() } })) throw new AppError('Un mensaje comenzó a procesarse. Reintenta la eliminación al terminar.', 409);
     res.json({ ok: true });
   } catch (error) { next(error); }
+}
+
+export async function descargarPersonasSinFotoController(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const auth = requireAuth(req);
+    if (auth.role !== 'admin') throw new AppError('El reporte requiere una sesión administrativa.', 403);
+    const report = await getMissingPhotoReport(auth, validatePhotoFilter(req.query));
+    const pdf = await buildMissingPhotoPdf(report);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="SMART_RH_personas_sin_foto_${report.filtro.estado}_${report.filtro.rol}_${report.generado.slice(0,10)}.pdf"`);
+    res.status(200).send(pdf);
+  } catch (error) {
+    next(error instanceof AppError ? error : new AppError('No pude generar el PDF de personas sin foto. Reintenta la descarga.', 503));
+  }
 }

@@ -1,7 +1,7 @@
 import type { ChatbotChannel, ChatbotMessageContext, ChatbotResponse, ChatbotRole } from './chatbot.types.js';
 import { buildMaxResponse } from './max.response.js';
 
-export const MAX_KNOWLEDGE_VERSION = '2026-12-08.1';
+export const MAX_KNOWLEDGE_VERSION = '2026-12-08.2';
 export const normalizeProductText = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 type Article = {
   id: string; category: string; title: string; match: RegExp; admin?: boolean;
@@ -14,8 +14,8 @@ export const MAX_PRODUCT_KNOWLEDGE: Article[] = [
   {
     id: 'datos-sin-foto', category: 'Reportes y Datos', title: 'Identificar personas detrás de un conteo', admin: true,
     match: /sin foto|falt.{0,25}foto|quienes.{0,40}(?:grafica|empleados|personas)|quien.{0,30}sin fotograf/,
-    answer: 'El número de «Sin foto» es un conteo de la consulta mostrada. Para saber quiénes son, abre el detalle nominal; no puedo deducir sus nombres a partir de una gráfica o de una captura.',
-    steps: ['Abre Datos y pulsa Actualizar resumen para consultar la información actual.', 'En Comparaciones, abre Estado de usuarios y fotografía y selecciona Sin foto, o usa Ver datos y personas y ese filtro.', 'Revisa nombre, ID, correo y estado de cada persona del listado.', 'Pulsa Descargar PDF desde el detalle filtrado. Incluye todas las filas de esa selección, aunque la tabla tenga varias páginas.'],
+    answer: 'En una sesión administrativa puedo consultar las personas sin foto y mostrar el listado actual. El PDF se genera con los datos disponibles al descargarlo.',
+    steps: ['Escribe «personas sin foto» para consultar el listado; puedes pedir sólo cuentas activas o inactivas.'],
     follow: '¿El listado aparece vacío o el problema ocurre al descargar?', target: '/portal/etl',
   },
   {
